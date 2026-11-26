@@ -94,7 +94,7 @@ MAKEAPEX_LINT_APEXBUILD=${MAKEAPEX_LINT_APEXBUILD:-1}
 
 PACMAN_OPTS=()
 APEX_INSTALL_OPTS=()
-APEX_INSTALL_SKIP_ABI_LEVEL=${APEX_INSTALL_SKIP_ABI_LEVEL:-3}
+APEX_INSTALL_SKIP_ABI_LEVEL=${APEX_INSTALL_SKIP_ABI_LEVEL:-0}
 export APEX_INSTALL_SKIP_ABI_LEVEL
 BUILDENV_PREPARED=0
 
@@ -467,7 +467,7 @@ check_buildtime_deps_non_android() {
 				apexm_opts+=("--api-level=${api_level}")
 			fi
 			if [[ -z "$APEX_INSTALL_SKIP_ABI_LEVEL_OVERRIDE" ]]; then
-				apexm_opts+=("--skip-abi-level=3")
+				apexm_opts+=("--skip-abi-level=0")
 			fi
 
 			for dep in "${missing[@]}"; do
@@ -598,7 +598,7 @@ handle_deps() {
 				cmd+=("--api-level=${api_level}")
 			fi
 			if [[ -z "$APEX_INSTALL_SKIP_ABI_LEVEL_OVERRIDE" ]]; then
-				cmd+=("--skip-abi-level=3")
+				cmd+=("--skip-abi-level=0")
 			fi
 			if in_array "--noconfirm" "${PACMAN_OPTS[@]}"; then
 				cmd+=("--noconfirm")
@@ -1557,8 +1557,8 @@ usage() {
 	printf -- "$(gettext "  --arch <arch>            Force architecture (overrides %s)")\n" "\$CARCH"
 	# shellcheck disable=SC2059
 	printf -- "$(gettext "  --max-microarch <level>  Force highest microarchitecture level (overrides internal %s)")\n" "microarch_level"
-	printf -- "$(gettext "  --skip-abi-level <level> Skip ABI level for apexm (default: 3)")\n"
-	printf -- "$(gettext "  --disable-skip-abis      Do not skip base Android ABI libraries (alias for --skip-abi-level 0)")\n"
+	printf -- "$(gettext "  --skip-abi-level <mask>  Skip ABI bitmask 0bABC (0-7): A(4)=bionic, B(2)=NDK, C(1)=VNDK (default: 0)")\n"
+	printf -- "$(gettext "  --disable-skip-abis      Use local NDK/VNDK ABIs; no online ABI fetch (alias for --skip-abi-level 0)")\n"
 	printf -- "$(gettext "  --skip-abi-custom <lib>  Specify custom libraries to skip in apexm")\n"
 	echo
 	# shellcheck disable=SC2059
@@ -1632,9 +1632,17 @@ while true; do
 		;;
 	--skip-abi-level)
 		shift
-		APEX_INSTALL_OPTS+=("--skip-abi-level=$1")
+		_skip_val="$1"
+		if [[ "$_skip_val" =~ ^0[bB]([01]+)$ ]]; then
+			_skip_val=$((2#${BASH_REMATCH[1]}))
+		fi
+		if ! [[ "$_skip_val" =~ ^[0-7]$ ]]; then
+			error "$(gettext "Invalid --skip-abi-level '%s' (must be 0-7 / 0b000-0b111)")" "$1"
+			exit $E_INVALID_OPTION
+		fi
+		APEX_INSTALL_OPTS+=("--skip-abi-level=$_skip_val")
 		APEX_INSTALL_SKIP_ABI_LEVEL_OVERRIDE=1
-		export APEX_INSTALL_SKIP_ABI_LEVEL="$1"
+		export APEX_INSTALL_SKIP_ABI_LEVEL="$_skip_val"
 		;;
 	--disable-skip-abis)
 		APEX_INSTALL_OPTS+=("--disable-skip-abis")

@@ -92,10 +92,10 @@ buildenv_android_toolchain() {
 		export BUILD_CC="gcc"
 	fi
 
-	# Inject platform sysroot only when base Android ABIs are not skipped
-	# (--disable-skip-abis / --skip-abi-level 0) or com.android.runtime.dev is requested.
+	# Inject platform sysroot when Bionic is skipped via skip_abi bit 2 (0b100 = 4)
+	# or com.android.runtime.dev is requested.
 	local use_platform_sysroot=0
-	if (( ${APEX_INSTALL_SKIP_ABI_LEVEL:-3} == 0 )); then
+	if (( (${APEX_INSTALL_SKIP_ABI_LEVEL:-0} & 4) != 0 )); then
 		use_platform_sysroot=1
 	else
 		local dep
@@ -134,6 +134,55 @@ buildenv_android_toolchain() {
 			_android_prepend_flag_if_missing CFLAGS "--sysroot" "--sysroot=$sysroot"
 			_android_prepend_flag_if_missing CXXFLAGS "--sysroot" "--sysroot=$sysroot"
 			_android_prepend_flag_if_missing LDFLAGS "--sysroot" "--sysroot=$sysroot"
+		fi
+	fi
+
+	# Expose local VNDK libraries when VNDK is not skipped (bit 0 = 0b001 == 0)
+	if (( (${APEX_INSTALL_SKIP_ABI_LEVEL:-0} & 1) == 0 )); then
+		local vndk_root="${VNDK_DIR:-${ANDROID_HOME:-/opt/android-sdk}/vndk}"
+		if [[ -d "$vndk_root" ]]; then
+			local vndk_ver_dir=""
+			if [[ -d "$vndk_root/v${api}" ]]; then
+				vndk_ver_dir="$vndk_root/v${api}"
+			else
+				local best_ver=-1
+				local d base ver
+				for d in "$vndk_root"/v*; do
+					[[ -d "$d" ]] || continue
+					base="${d##*/}"
+					ver="${base#v}"
+					if [[ "$ver" =~ ^[0-9]+$ ]] && (( ver < api && ver > best_ver )); then
+						best_ver=$ver
+						vndk_ver_dir="$d"
+					fi
+				done
+			fi
+
+			if [[ -z "$vndk_ver_dir" ]]; then
+				warning "$(gettext "No VNDK snapshot found for API <= %s; skipping VNDK library path injection")" "$api"
+			else
+				local vndk_arch_rel=""
+				case "$target_arch" in
+					x86_64) vndk_arch_rel="x86_64/arch-x86_64/shared" ;;
+					aarch64|arm64) vndk_arch_rel="arm64/arch-arm64-armv8-a/shared" ;;
+					armv7h|armv7a|arm) vndk_arch_rel="arm/arch-arm-armv7-a-neon/shared" ;;
+					i686|x86|x86_32) vndk_arch_rel="x86/arch-x86/shared" ;;
+				esac
+				if [[ -n "$vndk_arch_rel" ]]; then
+					local sub vndk_lib_dir
+					for sub in vndk-core vndk-sp llndk-stub; do
+						vndk_lib_dir="$vndk_ver_dir/$vndk_arch_rel/$sub"
+						if [[ -d "$vndk_lib_dir" ]]; then
+							if [[ ":${LIBRARY_PATH:-}:" != *":${vndk_lib_dir}:"* ]]; then
+								export LIBRARY_PATH="${LIBRARY_PATH:+${LIBRARY_PATH}:}${vndk_lib_dir}"
+							fi
+							if [[ " ${LDFLAGS:-} " != *" -L${vndk_lib_dir} "* ]]; then
+								export LDFLAGS="${LDFLAGS:+${LDFLAGS} }-L${vndk_lib_dir}"
+							fi
+						fi
+					done
+				fi
+			fi
 		fi
 	fi
 }
