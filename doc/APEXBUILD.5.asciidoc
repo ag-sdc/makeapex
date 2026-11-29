@@ -175,7 +175,24 @@ files into the packaging directory, with optional `prepare()`, `build()`, and
 	The optional `build()` function is used to compile and/or adjust the source
 	files in preparation to be installed by the `package()` function.
 +
-*NOTE:* When configuring your build (e.g., `./configure`, `meson setup`), you should ALWAYS use the prefix `/apex/$org.$pkgname` or `/apex/$org.$pkgbase` depending on the scope of the package. This ensures native rpaths, hardcoded strings, and directories point to the correct APEX mount.
+*NOTE:* When configuring your build (e.g., `./configure`, `meson setup`), you should ALWAYS use `$pkgprefix` (or `$pkgprefix.dev` for the development split) as the prefix. It is a build-time variable that resolves to `/apex/<arch>[.<microarch>].$org.$pkgname`, so native rpaths, hardcoded strings and directories point to the correct APEX mount on every architecture.
++
+*NOTE:* makeapex exports everything it resolved from `depends`/`makedepends`/`checkdepends` so recipes do not have to look packages up themselves:
+	- `CFLAGS`/`CXXFLAGS`: `-I$dep/include` for every dependency that ships headers
+	- `LDFLAGS`: `-L$dep/<libdir>` (`lib64`, `libx32` or `lib`, per architecture)
+	- `PKG_CONFIG_PATH`, `PYTHONPATH`: the dependency `pkgconfig` and `site-packages` directories
+	- `DEPENDENCY_PATH`: the absolute mount points of the dependencies, colon separated
++
+Use `DEPENDENCY_PATH` to reach a dependency's payload directly:
+----
+bp2ninja -bp Android.bp -o build.ninja -include "${DEPENDENCY_PATH//:/,}"
+
+IFS=:
+for path in $DEPENDENCY_PATH; do
+	find "$path" -name 'libfoo.so' -print
+done
+unset IFS
+----
 
 *package() Function*::
 	The `package()` function is used to install files into the directory that

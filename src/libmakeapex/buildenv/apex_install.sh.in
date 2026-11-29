@@ -250,6 +250,7 @@ buildenv_apex_install() {
 
 	local all_pkg_paths=()
 	local all_python_paths=()
+	local all_dep_paths=()
 	local seen_prefixes="|"
 
 	local dep
@@ -262,8 +263,12 @@ buildenv_apex_install() {
 		local prefix ldir pc_sub pydir
 		for prefix in "${matched_prefixes[@]}"; do
 			[[ ! -d "$prefix" ]] && continue
+			[[ "$prefix" == /* ]] || prefix="$PWD/$prefix"
 			[[ "$seen_prefixes" == *"|$prefix|"* ]] && continue
 			seen_prefixes+="$prefix|"
+
+			# Entry point / mount point of the dependency itself.
+			all_dep_paths+=("$prefix")
 
 			if [[ -d "$prefix/include" ]]; then
 				if [[ " $CFLAGS " != *" -I$prefix/include "* ]]; then
@@ -301,6 +306,19 @@ buildenv_apex_install() {
 		fi
 	done
 	export PKG_CONFIG_PATH="${joined_pkg_paths}${joined_pkg_paths:+${PKG_CONFIG_PATH:+:}}$PKG_CONFIG_PATH"
+
+	# DEPENDENCY_PATH lists the mount points (absolute directories) of every
+	# resolved dependency, colon separated, with the same collection logic as
+	# PKG_CONFIG_PATH. Consumers can scan it directly instead of asking apexm:
+	#   bp2ninja -include "${DEPENDENCY_PATH//:/,}"
+	#   IFS=: for p in $DEPENDENCY_PATH; do find "$p" ...; done
+	local joined_dep_paths=""
+	for dep_path in "${all_dep_paths[@]}"; do
+		if [[ ":$DEPENDENCY_PATH:" != *":$dep_path:"* && ":$joined_dep_paths:" != *":$dep_path:"* ]]; then
+			joined_dep_paths="${joined_dep_paths:+$joined_dep_paths:}$dep_path"
+		fi
+	done
+	export DEPENDENCY_PATH="${joined_dep_paths}${joined_dep_paths:+${DEPENDENCY_PATH:+:}}$DEPENDENCY_PATH"
 
 	local joined_python_paths=""
 	for py_path in "${all_python_paths[@]}"; do
