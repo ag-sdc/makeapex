@@ -1835,17 +1835,19 @@ pkgbase=${pkgbase:-${pkgname[0]}}
 if [[ -z "${pkgarch:-}" ]] && type -t get_pkg_arch >/dev/null 2>&1; then
 	pkgarch=$(get_pkg_arch 2>/dev/null) || pkgarch=""
 fi
-_apex_build_root=$(_apexm_install_root 2>/dev/null) || _apex_build_root="/apex"
+# pkgprefix is a build-time variable describing where this package lives inside
+# an APEX payload: /apex/<arch>[.<microarch>].<org>.<pkg>. It is never used to
+# address installed packages (that is what `apexm -Qm` is for).
 _apex_build_march=$(_apexm_microarch_value "${pkgarch:-}")
 _apex_build_arch="${pkgarch:-}"
 if [[ -n "$_apex_build_arch" ]]; then
 	if [[ -n "$_apex_build_march" ]]; then
-		pkgprefix="$_apex_build_root/${_apex_build_arch}.${_apex_build_march}.${org}.${pkgbase//-/.}"
+		pkgprefix="/apex/${_apex_build_arch}.${_apex_build_march}.${org}.${pkgbase//-/.}"
 	else
-		pkgprefix="$_apex_build_root/${_apex_build_arch}.${org}.${pkgbase//-/.}"
+		pkgprefix="/apex/${_apex_build_arch}.${org}.${pkgbase//-/.}"
 	fi
 else
-	pkgprefix="$_apex_build_root/${org}.${pkgbase//-/.}"
+	pkgprefix="/apex/${org}.${pkgbase//-/.}"
 fi
 export pkgprefix
 
