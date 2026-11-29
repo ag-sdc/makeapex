@@ -445,23 +445,10 @@ check_buildtime_deps_non_android() {
 			if [[ -z "$APEX_INSTALL_ARCH_OVERRIDE" && -n "$pkgarch" ]]; then
 				apexm_opts+=("--arch=$pkgarch")
 			fi
-			local dyn_microarch_var="_${pkgarch}_microarch_level"
-			local dyn_microarch_val="${!dyn_microarch_var}"
-			if [[ -z "$dyn_microarch_val" ]]; then
-				if [[ "$pkgarch" == "x86_32" || "$pkgarch" == "x86" ]]; then
-					dyn_microarch_val="${_x86_32_microarch_level:-${_x86_microarch_level:-${_x86_64_microarch_level:-${_microarch_level}}}}"
-				elif [[ "$pkgarch" == "x32" ]]; then
-					dyn_microarch_val="${_x32_microarch_level:-${_x86_64_microarch_level:-${_microarch_level}}}"
-				elif [[ "$pkgarch" == "x86_64" ]]; then
-					dyn_microarch_val="${_x86_64_microarch_level:-${_microarch_level}}"
-				fi
-			fi
-			if [[ -z "$APEX_INSTALL_MICROARCH_OVERRIDE" && -n "$dyn_microarch_val" ]]; then
-				local formatted_march="$dyn_microarch_val"
-				if [[ "$formatted_march" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
-					formatted_march="v$formatted_march"
-				fi
-				apexm_opts+=("--max-microarch=${formatted_march//./_}")
+			local formatted_march
+			formatted_march=$(_apexm_microarch_value "${pkgarch:-}")
+			if [[ -z "$APEX_INSTALL_MICROARCH_OVERRIDE" && -n "$formatted_march" ]]; then
+				apexm_opts+=("--max-microarch=$formatted_march")
 			fi
 			if [[ -z "$APEX_INSTALL_API_LEVEL_OVERRIDE" && -n "${api_level}" ]]; then
 				apexm_opts+=("--api-level=${api_level}")
@@ -576,23 +563,10 @@ handle_deps() {
 			if [[ -z "$APEX_INSTALL_ARCH_OVERRIDE" && -n "$pkgarch" ]]; then
 				cmd+=("--arch=$pkgarch")
 			fi
-			local dyn_microarch_var="_${pkgarch}_microarch_level"
-			local dyn_microarch_val="${!dyn_microarch_var}"
-			if [[ -z "$dyn_microarch_val" ]]; then
-				if [[ "$pkgarch" == "x86_32" || "$pkgarch" == "x86" ]]; then
-					dyn_microarch_val="${_x86_32_microarch_level:-${_x86_microarch_level:-${_x86_64_microarch_level:-${_microarch_level}}}}"
-				elif [[ "$pkgarch" == "x32" ]]; then
-					dyn_microarch_val="${_x32_microarch_level:-${_x86_64_microarch_level:-${_microarch_level}}}"
-				elif [[ "$pkgarch" == "x86_64" ]]; then
-					dyn_microarch_val="${_x86_64_microarch_level:-${_microarch_level}}"
-				fi
-			fi
-			if [[ -z "$APEX_INSTALL_MICROARCH_OVERRIDE" && -n "$dyn_microarch_val" ]]; then
-				local formatted_march="$dyn_microarch_val"
-				if [[ "$formatted_march" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
-					formatted_march="v$formatted_march"
-				fi
-				cmd+=("--max-microarch=${formatted_march//./_}")
+			local formatted_march
+			formatted_march=$(_apexm_microarch_value "${pkgarch:-}")
+			if [[ -z "$APEX_INSTALL_MICROARCH_OVERRIDE" && -n "$formatted_march" ]]; then
+				cmd+=("--max-microarch=$formatted_march")
 			fi
 			if [[ -z "$APEX_INSTALL_API_LEVEL_OVERRIDE" && -n "${api_level}" ]]; then
 				cmd+=("--api-level=${api_level}")
@@ -607,13 +581,8 @@ handle_deps() {
 				cmd+=("--noprogressbar")
 			fi
 			cmd+=("${deplist[@]}")
-			if ((${#PACMAN_AUTH[@]})); then
-				if in_array '%c' "${PACMAN_AUTH[@]}"; then
-					cmd=("${PACMAN_AUTH[@]/\%c/$(printf '%q ' "${cmd[@]}")}")
-				else
-					cmd=("${PACMAN_AUTH[@]}" "${cmd[@]}")
-				fi
-			fi
+			# apexm installs into the unprivileged user scope by default, so it
+			# is deliberately not wrapped in PACMAN_AUTH/sudo here.
 			if ! "${cmd[@]}"; then
 				error "$(gettext "'%s' failed to install missing dependencies.")" "apexm"
 				return $R_DEPS_MISSING
@@ -1861,7 +1830,24 @@ fi
 
 pkgbase=${pkgbase:-${pkgname[0]}}
 
-export pkgprefix="/apex/$org.${pkgbase//-/.}"
+# Virtual in-payload prefix of the package being built. Its root half comes from
+# apexm (user scope by default) so nothing hardcodes /apex any more.
+if [[ -z "${pkgarch:-}" ]] && type -t get_pkg_arch >/dev/null 2>&1; then
+	pkgarch=$(get_pkg_arch 2>/dev/null) || pkgarch=""
+fi
+_apex_build_root=$(_apexm_install_root 2>/dev/null) || _apex_build_root="/apex"
+_apex_build_march=$(_apexm_microarch_value "${pkgarch:-}")
+_apex_build_arch="${pkgarch:-}"
+if [[ -n "$_apex_build_arch" ]]; then
+	if [[ -n "$_apex_build_march" ]]; then
+		pkgprefix="$_apex_build_root/${_apex_build_arch}.${_apex_build_march}.${org}.${pkgbase//-/.}"
+	else
+		pkgprefix="$_apex_build_root/${_apex_build_arch}.${org}.${pkgbase//-/.}"
+	fi
+else
+	pkgprefix="$_apex_build_root/${org}.${pkgbase//-/.}"
+fi
+export pkgprefix
 
 if [[ "${compress_apex:-false}" == "true" ]]; then
 	PKGEXT=".capex"

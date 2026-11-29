@@ -7,17 +7,122 @@ LIBMAKEAPEX_BUILDENV_APEX_INSTALL_SH=1
 _apex_get_search_roots() {
 	local -n _ap_roots_out=$1
 	_ap_roots_out=()
+
+	# The authoritative root is whatever apexm reports for the API level,
+	# architecture and microarchitecture we are building for. apexm keeps user
+	# scope by default (install_path/<api>/<arch>/<microarch>).
+	local _ap_root
+	_ap_root=$(_apexm_install_root)
+	if [[ -n "$_ap_root" ]]; then
+		_ap_roots_out+=("$_ap_root")
+	fi
+
 	if [[ -n "$APEX_SEARCH_PATH" ]]; then
 		local _ap_ifs="$IFS"
 		IFS=':'
 		local _ap_search_dirs=($APEX_SEARCH_PATH)
 		IFS="$_ap_ifs"
-		_ap_roots_out+=("${_ap_search_dirs[@]}")
+		for _ap_root in "${_ap_search_dirs[@]}"; do
+			[[ -n "$_ap_root" ]] && _ap_roots_out+=("$_ap_root")
+		done
 	fi
-	_ap_roots_out+=("/apex")
-	if [[ -n "$HOME" && -d "$HOME/.apex/mnt" ]]; then
-		_ap_roots_out+=("$HOME/.apex/mnt")
+
+	# Legacy / system fallbacks.
+	for _ap_root in /apex "$HOME/.apex/mnt"; do
+		[[ -n "$_ap_root" && -d "$_ap_root" ]] && _ap_roots_out+=("$_ap_root")
+	done
+}
+
+# Microarchitecture level for a given package architecture, formatted the way
+# apexm and the package dir naming expect it (v-prefixed, dots as underscores).
+_apexm_microarch_value() {
+	local _amv_arch="${1:-}"
+	local _amv_val=""
+	if [[ -n "$_amv_arch" ]]; then
+		local _amv_var="_${_amv_arch}_microarch_level"
+		_amv_val="${!_amv_var}"
 	fi
+	if [[ -z "$_amv_val" ]]; then
+		case "$_amv_arch" in
+		x86_32 | x86)
+			_amv_val="${_x86_32_microarch_level:-${_x86_microarch_level:-${_x86_64_microarch_level:-${_microarch_level:-}}}}"
+			;;
+		x32)
+			_amv_val="${_x32_microarch_level:-${_x86_64_microarch_level:-${_microarch_level:-}}}"
+			;;
+		x86_64)
+			_amv_val="${_x86_64_microarch_level:-${_microarch_level:-}}"
+			;;
+		*)
+			_amv_val="${_microarch_level:-}"
+			;;
+		esac
+	fi
+	if [[ "$_amv_val" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+		_amv_val="v$_amv_val"
+	fi
+	printf '%s\n' "${_amv_val//./_}"
+}
+
+# Scope flags shared by every apexm call, mirroring the makeapex invocation.
+_apexm_scope_flags() {
+	local -n _asf_out=$1
+	_asf_out=()
+	local _asf_arch="${pkgarch:-}"
+	local _asf_march
+	_asf_march=$(_apexm_microarch_value "$_asf_arch")
+	[[ -n "$_asf_arch" ]] && _asf_out+=("--arch=$_asf_arch")
+	[[ -n "$_asf_march" ]] && _asf_out+=("--max-microarch=$_asf_march")
+	[[ -n "${api_level:-}" ]] && _asf_out+=("--api-level=$api_level")
+	return 0
+}
+
+# Effective install root (install_path/<api>/<arch>/<microarch> in user scope).
+_apexm_install_root() {
+	type -p apexm >/dev/null 2>&1 || return 1
+	local -a _air_flags=()
+	_apexm_scope_flags _air_flags
+	local _air_root
+	_air_root=$(apexm -Qm "${_air_flags[@]}" 2>/dev/null) || return 1
+	[[ -n "$_air_root" ]] || return 1
+	printf '%s\n' "$_air_root"
+}
+
+# Root directory of an installed package or library, using the apexm layout
+# (<install_path>/<api>/<arch>/<microarch>/<arch>[.<microarch>].<org>.<name>)
+# with a fallback to the legacy <install_path>/<org>.<name> layout.
+_apexm_pkg_root() {
+	local _apr_target="${1:-}"
+	[[ -n "$_apr_target" ]] || return 1
+	local -a _apr_flags=()
+	_apexm_scope_flags _apr_flags
+
+	local _apr_dir
+	if type -p apexm >/dev/null 2>&1; then
+		_apr_dir=$(apexm -Qm "${_apr_flags[@]}" "$_apr_target" 2>/dev/null) || _apr_dir=""
+		if [[ -n "$_apr_dir" && -d "$_apr_dir" ]]; then
+			printf '%s\n' "$_apr_dir"
+			return 0
+		fi
+	fi
+
+	local _apr_root
+	_apr_root=$(_apexm_install_root) || return 1
+	local _apr_name="$_apr_target"
+	local _apr_arch="${pkgarch:-}"
+	local _apr_march
+	_apr_march=$(_apexm_microarch_value "$_apr_arch")
+	local _apr_candidate
+	for _apr_candidate in \
+		"$_apr_root/$_apr_arch${_apr_march:+.$_apr_march}.$_apr_name" \
+		"$_apr_root/$_apr_arch.$_apr_name" \
+		"$_apr_root/$_apr_name"; do
+		if [[ -n "$_apr_arch" && -d "$_apr_candidate" ]]; then
+			printf '%s\n' "$_apr_candidate"
+			return 0
+		fi
+	done
+	return 1
 }
 
 _apex_get_arch_subdirs() {
@@ -60,23 +165,38 @@ _apex_resolve_dep_prefixes() {
 
 	local _ap_root _ap_ldir
 
-	# Delegate resolution (pc:, cmake:, bin:, alias:, py*:, jar:, header:, .so, pkg id) to apexm.
+	# Ask apexm for the package root directly. It knows the scoped layout
+	# (<install_path>/<api>/<arch>/<microarch>/<arch>[.<microarch>].<org>.<name>)
+	# and falls back to the legacy <install_path>/<org>.<name> form.
 	if type -p apexm >/dev/null 2>&1; then
-		local _ap_apex_name=""
-		_ap_apex_name=$(apexm local --name "$_ap_dep_name" 2>/dev/null | head -n 1)
-		if [[ -z "$_ap_apex_name" && "$_ap_target_soname" != "$_ap_dep_name" ]]; then
-			_ap_apex_name=$(apexm local --name "$_ap_target_soname" 2>/dev/null | head -n 1)
-		fi
-		if [[ -z "$_ap_apex_name" && "$_ap_target_soname" == *.so* ]]; then
-			_ap_apex_name=$(apexm local --name "${_ap_target_soname%.so*}" 2>/dev/null | head -n 1)
-		fi
-		if [[ -n "$_ap_apex_name" ]]; then
-			for _ap_root in "${_ap_roots[@]}"; do
-				if [[ -d "$_ap_root/$_ap_apex_name" && -n "$(ls -A "$_ap_root/$_ap_apex_name" 2>/dev/null)" ]]; then
-					_ap_prefixes_out+=("$_ap_root/$_ap_apex_name")
-					break
+		local _ap_candidate
+		for _ap_candidate in "$_ap_dep_name" "$_ap_target_soname" "${_ap_target_soname%.so*}"; do
+			[[ -n "$_ap_candidate" ]] || continue
+			local _ap_root_dir
+			_ap_root_dir=$(_apexm_pkg_root "$_ap_candidate") || _ap_root_dir=""
+			if [[ -n "$_ap_root_dir" && -d "$_ap_root_dir" ]]; then
+				_ap_prefixes_out+=("$_ap_root_dir")
+				break
+			fi
+		done
+
+		# Fall back to the installed package name, then to the roots.
+		if ((${#_ap_prefixes_out[@]} == 0)); then
+			local _ap_apex_name=""
+			_ap_apex_name=$(apexm local --name "$_ap_dep_name" 2>/dev/null | head -n 1)
+			if [[ -z "$_ap_apex_name" && "$_ap_target_soname" != "$_ap_dep_name" ]]; then
+				_ap_apex_name=$(apexm local --name "$_ap_target_soname" 2>/dev/null | head -n 1)
+			fi
+			if [[ -z "$_ap_apex_name" && "$_ap_target_soname" == *.so* ]]; then
+				_ap_apex_name=$(apexm local --name "${_ap_target_soname%.so*}" 2>/dev/null | head -n 1)
+			fi
+			if [[ -n "$_ap_apex_name" ]]; then
+				local _ap_named
+				_ap_named=$(_apexm_pkg_root "$_ap_apex_name") || _ap_named=""
+				if [[ -n "$_ap_named" && -d "$_ap_named" ]]; then
+					_ap_prefixes_out+=("$_ap_named")
 				fi
-			done
+			fi
 		fi
 	fi
 
