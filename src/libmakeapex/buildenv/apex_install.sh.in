@@ -251,7 +251,9 @@ buildenv_apex_install() {
 	local all_pkg_paths=()
 	local all_python_paths=()
 	local all_dep_paths=()
+	local all_jar_paths=()
 	local seen_prefixes="|"
+	local seen_jar_names="|"
 
 	local dep
 	for dep in "${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}"; do
@@ -296,6 +298,14 @@ buildenv_apex_install() {
 			while IFS= read -r pydir; do
 				[[ -d "$pydir" ]] && all_python_paths+=("$pydir")
 			done < <(find "$prefix" -type d -name "site-packages" 2>/dev/null)
+
+			while IFS= read -r jarfile; do
+				[[ -f "$jarfile" ]] || continue
+				local jar_base="${jarfile##*/}"
+				[[ "$seen_jar_names" == *"|$jar_base|"* ]] && continue
+				seen_jar_names+="$jar_base|"
+				all_jar_paths+=("$jarfile")
+			done < <(find "$prefix" -type f -name "*.jar" 2>/dev/null)
 		done
 	done
 
@@ -319,6 +329,18 @@ buildenv_apex_install() {
 		fi
 	done
 	export DEPENDENCY_PATH="${joined_dep_paths}${joined_dep_paths:+${DEPENDENCY_PATH:+:}}$DEPENDENCY_PATH"
+
+	# DEP_JAR_PATH lists every .jar a resolved dependency ships, colon separated,
+	# one entry per file name (first resolution wins). Java recipes pass it to
+	# bp2ninja so dependency jars reach the classpath without being named:
+	#   bp2ninja ... -extra-jars "$DEP_JAR_PATH"
+	local joined_jar_paths=""
+	for jar_path in "${all_jar_paths[@]}"; do
+		if [[ ":$DEP_JAR_PATH:" != *":$jar_path:"* && ":$joined_jar_paths:" != *":$jar_path:"* ]]; then
+			joined_jar_paths="${joined_jar_paths:+$joined_jar_paths:}$jar_path"
+		fi
+	done
+	export DEP_JAR_PATH="${joined_jar_paths}${joined_jar_paths:+${DEP_JAR_PATH:+:}}$DEP_JAR_PATH"
 
 	local joined_python_paths=""
 	for py_path in "${all_python_paths[@]}"; do

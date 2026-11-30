@@ -182,6 +182,7 @@ files into the packaging directory, with optional `prepare()`, `build()`, and
 	- `LDFLAGS`: `-L$dep/<libdir>` (`lib64`, `libx32` or `lib`, per architecture)
 	- `PKG_CONFIG_PATH`, `PYTHONPATH`: the dependency `pkgconfig` and `site-packages` directories
 	- `DEPENDENCY_PATH`: the absolute mount points of the dependencies, colon separated
+	- `DEP_JAR_PATH`: every `.jar` the dependencies ship, colon separated
 +
 Use `DEPENDENCY_PATH` to reach a dependency's payload directly:
 ----
@@ -192,6 +193,11 @@ for path in $DEPENDENCY_PATH; do
 	find "$path" -name 'libfoo.so' -print
 done
 unset IFS
+----
++
+Java modules get the dependency jars on their classpath by handing `DEP_JAR_PATH` to bp2ninja; it is colon separated, so it can be passed as is, and each jar file name appears once (the first resolved dependency wins):
+----
+bp2ninja -bp Android.bp -o build.ninja -extra-jars "${DEP_JAR_PATH}"
 ----
 
 *package() Function*::
